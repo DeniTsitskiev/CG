@@ -3,6 +3,7 @@
 layout(location = 0) in vec2 fragment_texcoord;
 layout(location = 1) in vec3 fragment_normal;
 layout(location = 2) in vec3 fragment_position;
+layout(location = 3) in vec4 fragment_light_position;
 layout(location = 0) out vec4 out_color;
 
 struct PointLight {
@@ -19,6 +20,7 @@ struct SpotLight {
 
 layout(set = 0, binding = 0) uniform Scene {
     mat4 view_projection;
+    mat4 light_view_projection;
     vec4 camera_position;
     vec4 ambient_color_strength;
     vec4 directional_direction;
@@ -42,6 +44,21 @@ layout(set = 0, binding = 3) uniform Model {
 } model_data;
 
 layout(set = 0, binding = 4) uniform sampler2D albedo_texture;
+layout(set = 0, binding = 5) uniform sampler2DShadow shadow_map;
+
+float directional_visibility() {
+    vec3 light_position = fragment_light_position.xyz /
+                         fragment_light_position.w;
+    vec3 shadow_coordinates = vec3(light_position.xy * 0.5 + 0.5,
+                                   light_position.z);
+    if (shadow_coordinates.x < 0.0 || shadow_coordinates.x > 1.0 ||
+        shadow_coordinates.y < 0.0 || shadow_coordinates.y > 1.0 ||
+        shadow_coordinates.z < 0.0 || shadow_coordinates.z > 1.0) {
+        return 1.0;
+    }
+    return texture(shadow_map,
+                   vec3(shadow_coordinates.xy, shadow_coordinates.z - 0.0005));
+}
 
 vec3 blinn_phong(vec3 normal, vec3 view_direction, vec3 light_direction,
                  vec3 light_color, vec3 albedo, vec3 specular_color,
@@ -69,7 +86,9 @@ void main() {
     vec3 normal = normalize(fragment_normal);
     vec3 view_direction = normalize(scene.camera_position.xyz -
                                     fragment_position);
-    vec3 albedo = texture(albedo_texture, fragment_texcoord).rgb;
+    vec3 albedo = model_data.draw_parameters.y > 0.5
+                      ? texture(albedo_texture, fragment_texcoord).rgb
+                      : vec3(0.35, 0.38, 0.42);
     vec3 specular_color = model_data.specular_color_shininess.rgb;
     float shininess = max(model_data.specular_color_shininess.w, 1.0);
     vec3 result = albedo * scene.ambient_color_strength.rgb *
@@ -79,7 +98,8 @@ void main() {
     result += blinn_phong(normal, view_direction, directional_light,
                           scene.directional_color_intensity.rgb,
                           albedo, specular_color, shininess,
-                          scene.directional_color_intensity.w);
+                          scene.directional_color_intensity.w *
+                              directional_visibility());
 
     for (uint i = 0u; i < scene.light_counts.x; ++i) {
         PointLight light = point_lights[i];

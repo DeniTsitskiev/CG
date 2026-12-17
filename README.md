@@ -18,9 +18,13 @@
 
 **Реализовано:** сфера использует текстурные координаты и одну загружаемую с диска текстуру `assets/textures/solar.png` вместо процедурного цвета вершин. Камера, освещение и маркеры источников из предыдущей работы сохранены; параметры отрисовки передаются через общий динамический uniform-буфер и descriptor set.
 
+### Лабораторная работа №4
+
+**Реализовано:** динамическое построение карты теней для направленного света с помощью Vulkan Dynamic Rendering; сфера и пол участвуют в проходе глубины, а основной fragment shader использует сравнивающее сэмплирование, чтобы затемнять прямой свет в затенённых местах. Ортографическая область источника и depth bias настраиваются через ImGui. Для Dynamic Rendering требуется Vulkan 1.3.
+
 ## Getting started
 
-You need C++ compiler, Vulkan SDK and CMake installed before you can build this project.
+You need C++ compiler, Vulkan 1.3-compatible GPU, Vulkan SDK and CMake installed before you can build this project.
 
 This project uses C++20 standard and thus requires either of those compilers:
 - GCC 10.X

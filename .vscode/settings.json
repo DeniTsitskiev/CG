@@ -1,0 +1,5 @@
+{
+    "cmake.useCMakePresets": "always",
+    "cmake.configurePreset": "mingw-debug",
+    "C_Cpp.default.configurationProvider": "ms-vscode.cmake-tools"
+}
