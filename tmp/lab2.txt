@@ -1,0 +1,87 @@
+    2:   
+
+  :
+       "" 
+       - 
+    .
+
+:
+   Vulkan, GLFW  ImGUI.     
+,      ,     !
+P.S.     Direct3D  Windows,  
+ Direct3D 12,       Vulkan.
+
+:
+         ,  
+                 
+
+          ,  
+            (, ,  ), 
+          (,  + ,   ,
+             ),   
+         ( : ,  ,  ) 
+          
+
+      ,  ,     .
+               
+
+             -
+            
+
+            
+            
+           
+          .       
+          
+
+              
+           storage ,    
+             
+
+      :   
+,   ,        
+ .    ,   
+  !
+
+:
+    ·   3       
+          
+    ·   4       
+          .
+    ·   5     .
+
+ :
+       
+        
+  .   , 
+       -,  
+  (ambient light)    
+  ImGUI.
+
+ :
+    1.       :   ,
+           .       
+         uniform buffer ­        
+           ( view-projection  .),   storage 
+         ­   .     
+           
+    
+2.     -  
+       storage ,    
+     .     
+          
+      
+3.     -  
+       storage ,    
+     ,      ,
+        .   
+          
+        
+4. (  5)     
+     /   : (-
+    ) /       
+     .    
+        (   
+     ).       
+         -
+

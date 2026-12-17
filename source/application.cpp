@@ -1,12 +1,14 @@
 #include "application.hpp"
 
 #include <cmath>
+#include <algorithm>
 #include <cstring>
 #include <cstdint>
 #include <fstream>
 #include <iostream>
 #include <numbers>
 #include <cstddef>
+#include <string>
 #include <vector>
 
 #include <imgui.h>
@@ -33,6 +35,86 @@ struct Mat4 {
 struct Vertex {
     Vec3 position;
     Vec3 color;
+    Vec3 normal;
+};
+
+// LAB 2!: общие параметры кадра отделены от данных материала модели.
+struct alignas(16) GpuVec4 {
+    float x;
+    float y;
+    float z;
+    float w;
+};
+
+struct SceneUniforms {
+    Mat4 view_projection;
+    GpuVec4 camera_position;
+    GpuVec4 ambient_color_strength;
+    GpuVec4 directional_direction;
+    GpuVec4 directional_color_intensity;
+    uint32_t light_counts[4];
+};
+
+struct ModelUniforms {
+    Mat4 model;
+    GpuVec4 albedo;
+    GpuVec4 specular_color_shininess;
+};
+
+struct PointLight {
+    Vec3 position;
+    Vec3 color;
+    float intensity;
+};
+
+struct SpotLight {
+    Vec3 position;
+    Vec3 direction;
+    Vec3 color;
+    float intensity;
+    float inner_angle_degrees;
+    float outer_angle_degrees;
+};
+
+struct GpuPointLight {
+    GpuVec4 position;
+    GpuVec4 color_intensity;
+};
+
+struct GpuSpotLight {
+    GpuVec4 position;
+    GpuVec4 direction;
+    GpuVec4 color_intensity;
+    GpuVec4 cone_angles;
+};
+
+struct DrawPushConstants {
+    Mat4 model;
+    GpuVec4 emissive_color;
+    uint32_t emissive;
+};
+
+Vec3 camera_position = {0.0f, 0.0f, 3.0f};
+float camera_yaw = -std::numbers::pi_v<float> / 2.0f;
+float camera_pitch = 0.0f;
+float camera_fov_degrees = 60.0f;
+float sphere_rotation = 0.0f;
+Vec3 directional_direction = {-0.5f, -1.0f, -0.5f};
+Vec3 directional_color = {1.0f, 0.95f, 0.85f};
+float directional_intensity = 0.8f;
+Vec3 ambient_color = {1.0f, 1.0f, 1.0f};
+float ambient_strength = 0.18f;
+Vec3 material_albedo = {1.0f, 1.0f, 1.0f};
+Vec3 material_specular_color = {1.0f, 1.0f, 1.0f};
+float material_shininess = 32.0f;
+bool show_light_visualizations = true;
+
+std::vector<PointLight> point_lights = {
+    {{2.0f, 1.5f, 1.0f}, {0.25f, 0.55f, 1.0f}, 8.0f},
+};
+std::vector<SpotLight> spot_lights = {
+    {{-2.0f, 2.0f, 1.5f}, {0.5f, -0.6f, -0.6f}, {1.0f, 0.35f, 0.15f},
+     12.0f, 18.0f, 28.0f},
 };
 
 struct SphereMesh {
@@ -52,35 +134,104 @@ VkCommandBuffer transfer_command_buffer = VK_NULL_HANDLE;
 
 VkPipeline graphics_pipeline = VK_NULL_HANDLE;
 VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
-VkDescriptorSetLayout descriptor_set_layout = VK_NULL_HANDLE;
+VkDescriptorSetLayout scene_descriptor_set_layout = VK_NULL_HANDLE;
+VkDescriptorSetLayout model_descriptor_set_layout = VK_NULL_HANDLE;
 VkDescriptorPool descriptor_pool = VK_NULL_HANDLE;
-VkDescriptorSet descriptor_set = VK_NULL_HANDLE;
+VkDescriptorSet scene_descriptor_set = VK_NULL_HANDLE;
+VkDescriptorSet model_descriptor_set = VK_NULL_HANDLE;
 
-VkBuffer uniform_buffer = VK_NULL_HANDLE;
-VmaAllocation uniform_buffer_allocation = VK_NULL_HANDLE;
-Mat4 current_mvp = {};
+VkBuffer scene_uniform_buffer = VK_NULL_HANDLE;
+VmaAllocation scene_uniform_buffer_allocation = VK_NULL_HANDLE;
+VkBuffer model_uniform_buffer = VK_NULL_HANDLE;
+VmaAllocation model_uniform_buffer_allocation = VK_NULL_HANDLE;
+VkBuffer point_lights_buffer = VK_NULL_HANDLE;
+VmaAllocation point_lights_buffer_allocation = VK_NULL_HANDLE;
+VkDeviceSize point_lights_buffer_capacity = 0;
+VkBuffer spot_lights_buffer = VK_NULL_HANDLE;
+VmaAllocation spot_lights_buffer_allocation = VK_NULL_HANDLE;
+VkDeviceSize spot_lights_buffer_capacity = 0;
+SceneUniforms current_scene = {};
+ModelUniforms current_model = {};
 
-Vec3 operator+(Vec3 left, Vec3 right) {
-    return {
-        left.x + right.x,
-        left.y + right.y,
-        left.z + right.z,
-    };
-}
-
-Vec3 operator-(Vec3 left, Vec3 right) {
-    return {
-        left.x - right.x,
-        left.y - right.y,
-        left.z - right.z,
-    };
-}
-
+// LAB 2: векторные операции и модели сегментов используются камерой,
+// расчётом направлений света и визуализацией прожекторов.
 Vec3 operator*(Vec3 vector, float scalar) {
     return {
         vector.x * scalar,
         vector.y * scalar,
         vector.z * scalar,
+    };
+}
+
+Vec3 operator+(Vec3 left, Vec3 right) {
+    return {left.x + right.x, left.y + right.y, left.z + right.z};
+}
+
+Vec3 operator-(Vec3 left, Vec3 right) {
+    return {left.x - right.x, left.y - right.y, left.z - right.z};
+}
+
+float dot(Vec3 left, Vec3 right) {
+    return left.x * right.x + left.y * right.y + left.z * right.z;
+}
+
+Vec3 cross(Vec3 left, Vec3 right) {
+    return {
+        left.y * right.z - left.z * right.y,
+        left.z * right.x - left.x * right.z,
+        left.x * right.y - left.y * right.x,
+    };
+}
+
+GpuVec4 gpuVec4(Vec3 vector, float w = 0.0f) {
+    return {vector.x, vector.y, vector.z, w};
+}
+
+Vec3 normalize(Vec3 vector) {
+    const float length = std::sqrt(vector.x * vector.x + vector.y * vector.y + vector.z * vector.z);
+    return length > 0.0f ? vector * (1.0f / length) : Vec3{0.0f, 0.0f, 0.0f};
+}
+
+Vec3 normalizeOr(Vec3 vector, Vec3 fallback) {
+    const float length = std::sqrt(dot(vector, vector));
+    return length > 0.000001f ? vector * (1.0f / length) : fallback;
+}
+
+static_assert(sizeof(SceneUniforms) == 144);
+static_assert(sizeof(ModelUniforms) == 96);
+static_assert(sizeof(GpuPointLight) == 32);
+static_assert(sizeof(GpuSpotLight) == 64);
+static_assert(sizeof(DrawPushConstants) <= 128);
+
+Mat4 scaledSphere(Vec3 position, float radius) {
+    Mat4 matrix = {};
+    matrix.values[0] = radius;
+    matrix.values[5] = radius;
+    matrix.values[10] = radius;
+    matrix.values[15] = 1.0f;
+    matrix.values[12] = position.x;
+    matrix.values[13] = position.y;
+    matrix.values[14] = position.z;
+    return matrix;
+}
+
+Mat4 sphereRod(Vec3 start, Vec3 end, float radius) {
+    const Vec3 delta = end - start;
+    const float length = std::sqrt(dot(delta, delta));
+    const Vec3 direction = normalize(delta);
+    const Vec3 reference = std::abs(direction.y) < 0.9f
+                               ? Vec3{0.0f, 1.0f, 0.0f}
+                               : Vec3{1.0f, 0.0f, 0.0f};
+    const Vec3 right = normalize(cross(direction, reference));
+    const Vec3 forward = normalize(cross(right, direction));
+    const Vec3 center = (start + end) * 0.5f;
+
+    return {
+        right.x * radius, right.y * radius, right.z * radius, 0.0f,
+        direction.x * length * 0.5f, direction.y * length * 0.5f,
+        direction.z * length * 0.5f, 0.0f,
+        forward.x * radius, forward.y * radius, forward.z * radius, 0.0f,
+        center.x, center.y, center.z, 1.0f,
     };
 }
 
@@ -109,29 +260,11 @@ Mat4 multiply(Mat4 left, Mat4 right) {
     return result;
 }
 
-Vec4 transformPoint(Mat4 matrix, Vec3 point) {
-    return {
-        matrix.values[0] * point.x + matrix.values[4] * point.y + matrix.values[8] * point.z + matrix.values[12],
-        matrix.values[1] * point.x + matrix.values[5] * point.y + matrix.values[9] * point.z + matrix.values[13],
-        matrix.values[2] * point.x + matrix.values[6] * point.y + matrix.values[10] * point.z + matrix.values[14],
-        matrix.values[3] * point.x + matrix.values[7] * point.y + matrix.values[11] * point.z + matrix.values[15],
-    };
-}
-
 Mat4 translation(float x, float y, float z) {
     Mat4 matrix = identity();
     matrix.values[12] = x;
     matrix.values[13] = y;
     matrix.values[14] = z;
-    return matrix;
-}
-
-Mat4 scale(float x, float y, float z) {
-    Mat4 matrix = {};
-    matrix.values[0] = x;
-    matrix.values[5] = y;
-    matrix.values[10] = z;
-    matrix.values[15] = 1.0f;
     return matrix;
 }
 
@@ -153,17 +286,6 @@ Mat4 rotationY(float angle) {
         cosine, 0.0f, -sine, 0.0f,
         0.0f, 1.0f, 0.0f, 0.0f,
         sine, 0.0f, cosine, 0.0f,
-        0.0f, 0.0f, 0.0f, 1.0f,
-    };
-}
-
-Mat4 rotationZ(float angle) {
-    const float cosine = std::cos(angle);
-    const float sine = std::sin(angle);
-    return {
-        cosine, sine, 0.0f, 0.0f,
-        -sine, cosine, 0.0f, 0.0f,
-        0.0f, 0.0f, 1.0f, 0.0f,
         0.0f, 0.0f, 0.0f, 1.0f,
     };
 }
@@ -209,6 +331,8 @@ SphereMesh generateSphere(float radius, uint32_t segments, uint32_t rings) {
                     0.5f + 0.5f * position.y / radius,
                     0.5f + 0.5f * position.z / radius,
                 },
+                // LAB 2!: для сферы нормаль совпадает с нормализованной позицией.
+                .normal = normalize(position),
             });
         }
     }
@@ -473,13 +597,20 @@ bool createGraphicsPipeline() {
             .format = VK_FORMAT_R32G32B32_SFLOAT,
             .offset = offsetof(Vertex, color),
         },
+        // LAB 2: атрибут нормали используется во fragment shader.
+        {
+            .location = 2,
+            .binding = 0,
+            .format = VK_FORMAT_R32G32B32_SFLOAT,
+            .offset = offsetof(Vertex, normal),
+        },
     };
 
     const VkPipelineVertexInputStateCreateInfo vertex_input = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
         .vertexBindingDescriptionCount = 1,
         .pVertexBindingDescriptions = &binding,
-        .vertexAttributeDescriptionCount = 2,
+        .vertexAttributeDescriptionCount = 3,
         .pVertexAttributeDescriptions = attributes,
     };
 
@@ -540,22 +671,6 @@ bool createGraphicsPipeline() {
         .pDynamicStates = dynamic_states,
     };
 
-    const VkPipelineLayoutCreateInfo layout_info = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-        .setLayoutCount = 1,
-        .pSetLayouts = &descriptor_set_layout,
-    };
-
-    if (vkCreatePipelineLayout(graphics::internal::context.device, &layout_info,
-                               nullptr, &pipeline_layout) != VK_SUCCESS) {
-        std::cerr << "Failed to create graphics pipeline layout\n";
-        vkDestroyShaderModule(graphics::internal::context.device,
-                              vertex_shader, nullptr);
-        vkDestroyShaderModule(graphics::internal::context.device,
-                              fragment_shader, nullptr);
-        return false;
-    }
-
     const VkGraphicsPipelineCreateInfo pipeline_info = {
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
         .stageCount = 2,
@@ -584,119 +699,372 @@ bool createGraphicsPipeline() {
 
     if (result != VK_SUCCESS) {
         std::cerr << "Failed to create graphics pipeline\n";
-        vkDestroyPipelineLayout(graphics::internal::context.device,
-                                pipeline_layout, nullptr);
-        pipeline_layout = VK_NULL_HANDLE;
         return false;
     }
 
     return true;
 }
 
-bool createUniformResources() {
-    if (!createBuffer(sizeof(Mat4), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-                      VMA_MEMORY_USAGE_AUTO, uniform_buffer,
-                      uniform_buffer_allocation,
-                      VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT)) {
+// LAB 2: вспомогательные функции обновляют host-visible данные шейдеров.
+bool writeAllocation(VmaAllocation allocation, const void* data,
+                     VkDeviceSize size, const char* description) {
+    void* mapped_data = nullptr;
+    if (vmaMapMemory(graphics::internal::context.allocator, allocation,
+                     &mapped_data) != VK_SUCCESS) {
+        std::cerr << "Failed to map " << description << " buffer\n";
         return false;
     }
 
-    const VkDescriptorSetLayoutBinding uniform_binding = {
-        .binding = 0,
-        .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-        .descriptorCount = 1,
-        .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
-    };
-    const VkDescriptorSetLayoutCreateInfo layout_info = {
-        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount = 1,
-        .pBindings = &uniform_binding,
-    };
-
-    if (vkCreateDescriptorSetLayout(graphics::internal::context.device,
-                                    &layout_info, nullptr,
-                                    &descriptor_set_layout) != VK_SUCCESS) {
-        std::cerr << "Failed to create descriptor set layout\n";
+    std::memcpy(mapped_data, data, static_cast<size_t>(size));
+    const VkResult flush_result = vmaFlushAllocation(
+        graphics::internal::context.allocator, allocation, 0, size);
+    vmaUnmapMemory(graphics::internal::context.allocator, allocation);
+    if (flush_result != VK_SUCCESS) {
+        std::cerr << "Failed to flush " << description << " buffer\n";
         return false;
     }
+    return true;
+}
 
-    const VkDescriptorPoolSize pool_size = {
-        .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-        .descriptorCount = 1,
-    };
-    const VkDescriptorPoolCreateInfo pool_info = {
-        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-        .maxSets = 1,
-        .poolSizeCount = 1,
-        .pPoolSizes = &pool_size,
-    };
-
-    if (vkCreateDescriptorPool(graphics::internal::context.device, &pool_info,
-                               nullptr, &descriptor_pool) != VK_SUCCESS) {
-        std::cerr << "Failed to create descriptor pool\n";
-        return false;
-    }
-
-    const VkDescriptorSetAllocateInfo allocate_info = {
-        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-        .descriptorPool = descriptor_pool,
-        .descriptorSetCount = 1,
-        .pSetLayouts = &descriptor_set_layout,
-    };
-
-    if (vkAllocateDescriptorSets(graphics::internal::context.device,
-                                 &allocate_info, &descriptor_set) != VK_SUCCESS) {
-        std::cerr << "Failed to allocate descriptor set\n";
-        return false;
-    }
-
+void updateStorageDescriptor(VkDescriptorSet descriptor_set, uint32_t binding,
+                             VkBuffer buffer, VkDeviceSize range) {
     const VkDescriptorBufferInfo buffer_info = {
-        .buffer = uniform_buffer,
+        .buffer = buffer,
         .offset = 0,
-        .range = sizeof(Mat4),
+        .range = range,
     };
     const VkWriteDescriptorSet write = {
         .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
         .dstSet = descriptor_set,
-        .dstBinding = 0,
+        .dstBinding = binding,
         .descriptorCount = 1,
-        .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
         .pBufferInfo = &buffer_info,
     };
     vkUpdateDescriptorSets(graphics::internal::context.device, 1, &write, 0,
                            nullptr);
+}
 
+// LAB 2 / DEFENSE-03: storage-буфер растёт по мере добавления источников света.
+bool ensureStorageBuffer(VkBuffer& buffer, VmaAllocation& allocation,
+                         VkDeviceSize& capacity, VkDeviceSize required,
+                         uint32_t descriptor_binding) {
+    if (capacity >= required) {
+        return true;
+    }
+
+    VkDeviceSize new_capacity = capacity == 0 ? required : capacity;
+    while (new_capacity < required) {
+        new_capacity *= 2;
+    }
+    VkPhysicalDeviceProperties properties = {};
+    vkGetPhysicalDeviceProperties(graphics::internal::context.physical_device,
+                                  &properties);
+    if (new_capacity > properties.limits.maxStorageBufferRange) {
+        std::cerr << "Requested light array exceeds the device's maximum "
+                     "storage-buffer range\n";
+        return false;
+    }
+
+    if (vkQueueWaitIdle(graphics::internal::context.graphics_queue) != VK_SUCCESS) {
+        std::cerr << "Failed to wait before resizing a light storage buffer\n";
+        return false;
+    }
+
+    VkBuffer replacement_buffer = VK_NULL_HANDLE;
+    VmaAllocation replacement_allocation = VK_NULL_HANDLE;
+    if (!createBuffer(new_capacity, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                      VMA_MEMORY_USAGE_AUTO, replacement_buffer,
+                      replacement_allocation,
+                      VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT)) {
+        return false;
+    }
+    updateStorageDescriptor(scene_descriptor_set, descriptor_binding,
+                            replacement_buffer, new_capacity);
+    if (buffer != VK_NULL_HANDLE) {
+        vmaDestroyBuffer(graphics::internal::context.allocator, buffer,
+                         allocation);
+    }
+    buffer = replacement_buffer;
+    allocation = replacement_allocation;
+    capacity = new_capacity;
     return true;
 }
 
-bool updateUniformBuffer(double time) {
-    const float aspect = static_cast<float>(
-        graphics::internal::context.swapchain_extent.width) /
-        static_cast<float>(graphics::internal::context.swapchain_extent.height);
-    const Mat4 model = rotationY(static_cast<float>(time));
-    const Mat4 view = translation(0.0f, 0.0f, -3.0f);
-    const Mat4 projection = perspective(
-        std::numbers::pi_v<float> / 3.0f, aspect, 0.1f, 100.0f);
-    current_mvp = multiply(projection, multiply(view, model));
+// LAB 2!: два descriptor set отделяют данные сцены от материала модели.
+bool createUniformResources() {
+    auto& context = graphics::internal::context;
+    if (!createBuffer(sizeof(SceneUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                      VMA_MEMORY_USAGE_AUTO, scene_uniform_buffer,
+                      scene_uniform_buffer_allocation,
+                      VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT) ||
+        !createBuffer(sizeof(ModelUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                      VMA_MEMORY_USAGE_AUTO, model_uniform_buffer,
+                      model_uniform_buffer_allocation,
+                      VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT) ||
+        !createBuffer(sizeof(GpuPointLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                      VMA_MEMORY_USAGE_AUTO, point_lights_buffer,
+                      point_lights_buffer_allocation,
+                      VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT) ||
+        !createBuffer(sizeof(GpuSpotLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                      VMA_MEMORY_USAGE_AUTO, spot_lights_buffer,
+                      spot_lights_buffer_allocation,
+                      VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT)) {
+        return false;
+    }
+    point_lights_buffer_capacity = sizeof(GpuPointLight);
+    spot_lights_buffer_capacity = sizeof(GpuSpotLight);
 
-    void* mapped_data = nullptr;
-    if (vmaMapMemory(graphics::internal::context.allocator,
-                     uniform_buffer_allocation, &mapped_data) != VK_SUCCESS) {
-        std::cerr << "Failed to map MVP uniform buffer\n";
+    const VkDescriptorSetLayoutBinding scene_bindings[] = {
+        {
+            .binding = 0,
+            .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+        },
+        {
+            .binding = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+        },
+        {
+            .binding = 2,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+        },
+    };
+    const VkDescriptorSetLayoutCreateInfo scene_layout_info = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .bindingCount = 3,
+        .pBindings = scene_bindings,
+    };
+    if (vkCreateDescriptorSetLayout(context.device, &scene_layout_info, nullptr,
+                                    &scene_descriptor_set_layout) != VK_SUCCESS) {
+        std::cerr << "Failed to create scene descriptor set layout\n";
         return false;
     }
-    std::memcpy(mapped_data, &current_mvp, sizeof(current_mvp));
-    if (vmaFlushAllocation(graphics::internal::context.allocator,
-                            uniform_buffer_allocation, 0,
-                            sizeof(current_mvp)) != VK_SUCCESS) {
-        std::cerr << "Failed to flush MVP uniform buffer\n";
-        vmaUnmapMemory(graphics::internal::context.allocator,
-                       uniform_buffer_allocation);
+
+    const VkDescriptorSetLayoutBinding model_binding = {
+        .binding = 0,
+        .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+        .descriptorCount = 1,
+        .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+    };
+    const VkDescriptorSetLayoutCreateInfo model_layout_info = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .bindingCount = 1,
+        .pBindings = &model_binding,
+    };
+    if (vkCreateDescriptorSetLayout(context.device, &model_layout_info, nullptr,
+                                    &model_descriptor_set_layout) != VK_SUCCESS) {
+        std::cerr << "Failed to create model descriptor set layout\n";
         return false;
     }
-    vmaUnmapMemory(graphics::internal::context.allocator,
-                   uniform_buffer_allocation);
+
+    const VkDescriptorPoolSize pool_sizes[] = {
+        { .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 2 },
+        { .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 2 },
+    };
+    const VkDescriptorPoolCreateInfo pool_info = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+        .maxSets = 2,
+        .poolSizeCount = 2,
+        .pPoolSizes = pool_sizes,
+    };
+    if (vkCreateDescriptorPool(context.device, &pool_info, nullptr,
+                               &descriptor_pool) != VK_SUCCESS) {
+        std::cerr << "Failed to create descriptor pool\n";
+        return false;
+    }
+
+    const VkDescriptorSetLayout set_layouts[] = {
+        scene_descriptor_set_layout, model_descriptor_set_layout,
+    };
+    const VkDescriptorSetAllocateInfo allocate_info = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = descriptor_pool,
+        .descriptorSetCount = 2,
+        .pSetLayouts = set_layouts,
+    };
+    VkDescriptorSet descriptor_sets[2] = {};
+    if (vkAllocateDescriptorSets(context.device, &allocate_info,
+                                 descriptor_sets) != VK_SUCCESS) {
+        std::cerr << "Failed to allocate scene and model descriptor sets\n";
+        return false;
+    }
+    scene_descriptor_set = descriptor_sets[0];
+    model_descriptor_set = descriptor_sets[1];
+
+    const VkDescriptorBufferInfo scene_info = {
+        .buffer = scene_uniform_buffer,
+        .offset = 0,
+        .range = sizeof(SceneUniforms),
+    };
+    const VkDescriptorBufferInfo point_info = {
+        .buffer = point_lights_buffer,
+        .offset = 0,
+        .range = point_lights_buffer_capacity,
+    };
+    const VkDescriptorBufferInfo spot_info = {
+        .buffer = spot_lights_buffer,
+        .offset = 0,
+        .range = spot_lights_buffer_capacity,
+    };
+    const VkDescriptorBufferInfo model_info = {
+        .buffer = model_uniform_buffer,
+        .offset = 0,
+        .range = sizeof(ModelUniforms),
+    };
+    const VkWriteDescriptorSet writes[] = {
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = scene_descriptor_set,
+            .dstBinding = 0,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+            .pBufferInfo = &scene_info,
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = scene_descriptor_set,
+            .dstBinding = 1,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .pBufferInfo = &point_info,
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = scene_descriptor_set,
+            .dstBinding = 2,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .pBufferInfo = &spot_info,
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = model_descriptor_set,
+            .dstBinding = 0,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+            .pBufferInfo = &model_info,
+        },
+    };
+    vkUpdateDescriptorSets(context.device, 4, writes, 0, nullptr);
+
+    const VkDescriptorSetLayout layouts[] = {
+        scene_descriptor_set_layout, model_descriptor_set_layout,
+    };
+    const VkPushConstantRange push_range = {
+        .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+        .offset = 0,
+        .size = sizeof(DrawPushConstants),
+    };
+    const VkPipelineLayoutCreateInfo pipeline_layout_info = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = 2,
+        .pSetLayouts = layouts,
+        .pushConstantRangeCount = 1,
+        .pPushConstantRanges = &push_range,
+    };
+    if (vkCreatePipelineLayout(context.device, &pipeline_layout_info, nullptr,
+                               &pipeline_layout) != VK_SUCCESS) {
+        std::cerr << "Failed to create graphics pipeline layout\n";
+        return false;
+    }
     return true;
+}
+
+// LAB 2!: обновляет камеру, материал и данные источников в GPU-буферах.
+bool updateUniformBuffer() {
+    auto& context = graphics::internal::context;
+    const float aspect = static_cast<float>(context.swapchain_extent.width) /
+                         static_cast<float>(context.swapchain_extent.height);
+    const Mat4 view = multiply(
+        rotationX(-camera_pitch),
+        multiply(rotationY(-camera_yaw - std::numbers::pi_v<float> / 2.0f),
+                 translation(-camera_position.x, -camera_position.y,
+                             -camera_position.z)));
+    const float fov = camera_fov_degrees * std::numbers::pi_v<float> / 180.0f;
+    current_scene.view_projection = multiply(
+        perspective(fov, aspect, 0.1f, 100.0f), view);
+    current_scene.camera_position = gpuVec4(camera_position, 1.0f);
+    current_scene.ambient_color_strength =
+        gpuVec4(ambient_color, ambient_strength);
+    current_scene.directional_direction =
+        gpuVec4(normalizeOr(directional_direction, {0.0f, -1.0f, 0.0f}));
+    current_scene.directional_color_intensity =
+        gpuVec4(directional_color, directional_intensity);
+    current_scene.light_counts[0] = static_cast<uint32_t>(point_lights.size());
+    current_scene.light_counts[1] = static_cast<uint32_t>(spot_lights.size());
+    current_scene.light_counts[2] = 0;
+    current_scene.light_counts[3] = 0;
+
+    current_model.model = rotationY(sphere_rotation);
+    current_model.albedo = gpuVec4(material_albedo, 1.0f);
+    current_model.specular_color_shininess =
+        gpuVec4(material_specular_color, material_shininess);
+
+    const VkDeviceSize required_points =
+        sizeof(GpuPointLight) * std::max<size_t>(point_lights.size(), 1);
+    const VkDeviceSize required_spots =
+        sizeof(GpuSpotLight) * std::max<size_t>(spot_lights.size(), 1);
+    if (!ensureStorageBuffer(point_lights_buffer,
+                             point_lights_buffer_allocation,
+                             point_lights_buffer_capacity, required_points, 1) ||
+        !ensureStorageBuffer(spot_lights_buffer,
+                            spot_lights_buffer_allocation,
+                            spot_lights_buffer_capacity, required_spots, 2)) {
+        return false;
+    }
+
+    if (!writeAllocation(scene_uniform_buffer_allocation, &current_scene,
+                         sizeof(current_scene), "scene uniform") ||
+        !writeAllocation(model_uniform_buffer_allocation, &current_model,
+                         sizeof(current_model), "model uniform")) {
+        return false;
+    }
+
+    std::vector<GpuPointLight> gpu_points;
+    gpu_points.reserve(std::max<size_t>(point_lights.size(), 1));
+    for (const PointLight& light : point_lights) {
+        gpu_points.push_back({
+            gpuVec4(light.position, 1.0f),
+            gpuVec4(light.color, light.intensity),
+        });
+    }
+    if (gpu_points.empty()) {
+        gpu_points.push_back({});
+    }
+
+    std::vector<GpuSpotLight> gpu_spots;
+    gpu_spots.reserve(std::max<size_t>(spot_lights.size(), 1));
+    for (const SpotLight& light : spot_lights) {
+        const float outer = std::clamp(light.outer_angle_degrees, 1.0f, 89.0f);
+        const float inner = std::clamp(light.inner_angle_degrees, 0.0f, outer);
+        gpu_spots.push_back({
+            gpuVec4(light.position, 1.0f),
+            gpuVec4(normalizeOr(light.direction, {0.0f, -1.0f, 0.0f})),
+            gpuVec4(light.color, light.intensity),
+            {
+                std::cos(outer * std::numbers::pi_v<float> / 180.0f),
+                std::cos(inner * std::numbers::pi_v<float> / 180.0f),
+                0.0f,
+                0.0f,
+            },
+        });
+    }
+    if (gpu_spots.empty()) {
+        gpu_spots.push_back({});
+    }
+
+    return writeAllocation(point_lights_buffer_allocation, gpu_points.data(),
+                           sizeof(GpuPointLight) * gpu_points.size(),
+                           "point light storage") &&
+           writeAllocation(spot_lights_buffer_allocation, gpu_spots.data(),
+                           sizeof(GpuSpotLight) * gpu_spots.size(),
+                           "spot light storage");
 }
 } // namespace
 
@@ -743,12 +1111,29 @@ void shutdown() {
     if (descriptor_pool != VK_NULL_HANDLE) {
         vkDestroyDescriptorPool(context.device, descriptor_pool, nullptr);
     }
-    if (descriptor_set_layout != VK_NULL_HANDLE) {
-        vkDestroyDescriptorSetLayout(context.device, descriptor_set_layout, nullptr);
+    if (scene_descriptor_set_layout != VK_NULL_HANDLE) {
+        vkDestroyDescriptorSetLayout(context.device, scene_descriptor_set_layout,
+                                     nullptr);
     }
-    if (uniform_buffer != VK_NULL_HANDLE) {
-        vmaDestroyBuffer(context.allocator, uniform_buffer,
-                         uniform_buffer_allocation);
+    if (model_descriptor_set_layout != VK_NULL_HANDLE) {
+        vkDestroyDescriptorSetLayout(context.device, model_descriptor_set_layout,
+                                     nullptr);
+    }
+    if (scene_uniform_buffer != VK_NULL_HANDLE) {
+        vmaDestroyBuffer(context.allocator, scene_uniform_buffer,
+                         scene_uniform_buffer_allocation);
+    }
+    if (model_uniform_buffer != VK_NULL_HANDLE) {
+        vmaDestroyBuffer(context.allocator, model_uniform_buffer,
+                         model_uniform_buffer_allocation);
+    }
+    if (point_lights_buffer != VK_NULL_HANDLE) {
+        vmaDestroyBuffer(context.allocator, point_lights_buffer,
+                         point_lights_buffer_allocation);
+    }
+    if (spot_lights_buffer != VK_NULL_HANDLE) {
+        vmaDestroyBuffer(context.allocator, spot_lights_buffer,
+                         spot_lights_buffer_allocation);
     }
     if (vertex_buffer != VK_NULL_HANDLE) {
         vmaDestroyBuffer(context.allocator, vertex_buffer,
@@ -764,8 +1149,102 @@ void shutdown() {
 }
 
 void update([[maybe_unused]] double time) {
-	ImGui::ShowDemoWindow();
-    updateUniformBuffer(time);
+    // LAB 2 / DEFENSE-07: камера, материал и все типы источников настраиваются в ImGui.
+    ImGui::Begin("Lab 2 scene controls");
+    ImGui::SliderFloat("Sphere rotation", &sphere_rotation,
+                       -std::numbers::pi_v<float>, std::numbers::pi_v<float>);
+    ImGui::SliderFloat3("Camera position", &camera_position.x, -10.0f, 10.0f);
+    ImGui::SliderFloat("Camera yaw", &camera_yaw,
+                       -std::numbers::pi_v<float>, std::numbers::pi_v<float>);
+    ImGui::SliderFloat("Camera pitch", &camera_pitch, -1.5f, 1.5f);
+    ImGui::SliderFloat("Camera field of view", &camera_fov_degrees, 25.0f, 100.0f,
+                       "%.1f deg");
+
+    if (ImGui::CollapsingHeader("Material", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::ColorEdit3("Albedo", &material_albedo.x);
+        ImGui::ColorEdit3("Specular color", &material_specular_color.x);
+        ImGui::SliderFloat("Shininess", &material_shininess, 2.0f, 128.0f);
+    }
+    if (ImGui::CollapsingHeader("Directional light",
+                                ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::SliderFloat3("Direction", &directional_direction.x, -1.0f, 1.0f);
+        ImGui::ColorEdit3("Color##directional", &directional_color.x);
+        ImGui::SliderFloat("Intensity##directional", &directional_intensity,
+                           0.0f, 5.0f);
+    }
+    if (ImGui::CollapsingHeader("Ambient light",
+                                ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::ColorEdit3("Ambient color", &ambient_color.x);
+        ImGui::SliderFloat("Ambient strength", &ambient_strength, 0.0f, 1.0f);
+    }
+
+    if (ImGui::CollapsingHeader("Point lights",
+                                ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (ImGui::Button("Add point light")) {
+            point_lights.push_back({{1.5f, 1.0f, 1.5f},
+                                    {1.0f, 0.8f, 0.4f}, 8.0f});
+        }
+        for (size_t i = 0; i < point_lights.size(); ++i) {
+            ImGui::PushID(static_cast<int>(i));
+            const std::string label = "Point light " + std::to_string(i + 1);
+            if (ImGui::TreeNode(label.c_str())) {
+                PointLight& light = point_lights[i];
+                ImGui::SliderFloat3("Position", &light.position.x, -5.0f, 5.0f);
+                ImGui::ColorEdit3("Color", &light.color.x);
+                ImGui::SliderFloat("Intensity", &light.intensity, 0.0f, 100.0f);
+                if (ImGui::Button("Remove point light")) {
+                    point_lights.erase(point_lights.begin() +
+                                       static_cast<std::ptrdiff_t>(i));
+                    ImGui::TreePop();
+                    ImGui::PopID();
+                    break;
+                }
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Spot lights",
+                                ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (ImGui::Button("Add spot light")) {
+            spot_lights.push_back({{0.0f, 2.0f, 2.0f}, {0.0f, -1.0f, -1.0f},
+                                   {0.6f, 1.0f, 0.4f}, 12.0f, 15.0f, 25.0f});
+        }
+        for (size_t i = 0; i < spot_lights.size(); ++i) {
+            ImGui::PushID(static_cast<int>(i));
+            const std::string label = "Spot light " + std::to_string(i + 1);
+            if (ImGui::TreeNode(label.c_str())) {
+                SpotLight& light = spot_lights[i];
+                ImGui::SliderFloat3("Position", &light.position.x, -5.0f, 5.0f);
+                ImGui::SliderFloat3("Direction", &light.direction.x, -1.0f, 1.0f);
+                ImGui::ColorEdit3("Color", &light.color.x);
+                ImGui::SliderFloat("Intensity", &light.intensity, 0.0f, 100.0f);
+                ImGui::SliderFloat("Inner angle", &light.inner_angle_degrees,
+                                   0.0f, 88.0f, "%.1f deg");
+                ImGui::SliderFloat("Outer angle", &light.outer_angle_degrees,
+                                   1.0f, 89.0f, "%.1f deg");
+                light.inner_angle_degrees =
+                    std::min(light.inner_angle_degrees,
+                             light.outer_angle_degrees);
+                if (ImGui::Button("Remove spot light")) {
+                    spot_lights.erase(spot_lights.begin() +
+                                      static_cast<std::ptrdiff_t>(i));
+                    ImGui::TreePop();
+                    ImGui::PopID();
+                    break;
+                }
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+        }
+    }
+    ImGui::Checkbox("Show point/spot light markers", &show_light_visualizations);
+    ImGui::End();
+
+    if (!updateUniformBuffer()) {
+        std::cerr << "Failed to update scene data; rendering may use old values\n";
+    }
 }
 
 void render(const graphics::internal::FrameData& fd) {
@@ -791,8 +1270,11 @@ void render(const graphics::internal::FrameData& fd) {
                          VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(fd.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                       graphics_pipeline);
+    const VkDescriptorSet descriptor_sets[] = {
+        scene_descriptor_set, model_descriptor_set,
+    };
     vkCmdBindDescriptorSets(fd.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            pipeline_layout, 0, 1, &descriptor_set, 0, nullptr);
+                            pipeline_layout, 0, 2, descriptor_sets, 0, nullptr);
 
     const VkViewport viewport = {
         .width = static_cast<float>(graphics::internal::context.swapchain_extent.width),
@@ -809,9 +1291,85 @@ void render(const graphics::internal::FrameData& fd) {
     vkCmdBindVertexBuffers(fd.command_buffer, 0, 1, &vertex_buffer, &offset);
     vkCmdBindIndexBuffer(fd.command_buffer, index_buffer, 0,
                          VK_INDEX_TYPE_UINT32);
+    // LAB 2: обычная отрисовка использует material descriptor set.
+    DrawPushConstants draw_constants = {
+        .model = current_model.model,
+        .emissive_color = {},
+        .emissive = 0,
+    };
+    vkCmdPushConstants(fd.command_buffer, pipeline_layout,
+                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                       0, sizeof(draw_constants), &draw_constants);
     vkCmdDrawIndexed(fd.command_buffer,
                      static_cast<uint32_t>(sphere_mesh.indices.size()),
                      1, 0, 0, 0);
+
+    // LAB 2 / DEFENSE-08: маркеры и контур прожектора рисуются без освещения.
+    if (show_light_visualizations) {
+        const auto draw_emissive_sphere = [&](const auto& model,
+                                              const auto& color) {
+            draw_constants.model = model;
+            draw_constants.emissive_color = gpuVec4(color, 1.0f);
+            draw_constants.emissive = 1;
+            vkCmdPushConstants(
+                fd.command_buffer, pipeline_layout,
+                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                0, sizeof(draw_constants), &draw_constants);
+            vkCmdDrawIndexed(fd.command_buffer,
+                             static_cast<uint32_t>(sphere_mesh.indices.size()),
+                             1, 0, 0, 0);
+        };
+        const auto draw_rod = [&](const auto& start, const auto& end,
+                                  float radius, const auto& color) {
+            if (dot(end - start, end - start) > 0.000001f) {
+                draw_emissive_sphere(sphereRod(start, end, radius), color);
+            }
+        };
+
+        for (const PointLight& light : point_lights) {
+            draw_emissive_sphere(scaledSphere(light.position, 0.075f),
+                                 light.color);
+        }
+        for (const SpotLight& light : spot_lights) {
+            draw_emissive_sphere(scaledSphere(light.position, 0.075f),
+                                 light.color);
+            const auto direction =
+                normalizeOr(light.direction, {0.0f, -1.0f, 0.0f});
+            constexpr float cone_length = 1.25f;
+            const auto cone_end = light.position + direction * cone_length;
+            draw_rod(light.position, cone_end, 0.012f,
+                     ::Vec3{1.0f, 1.0f, 1.0f});
+
+            const auto reference = std::abs(direction.y) < 0.9f
+                                       ? ::Vec3{0.0f, 1.0f, 0.0f}
+                                       : ::Vec3{1.0f, 0.0f, 0.0f};
+            const auto right = normalize(cross(direction, reference));
+            const auto up = normalize(cross(direction, right));
+            const float outer_angle = std::clamp(
+                light.outer_angle_degrees, 1.0f, 89.0f) *
+                std::numbers::pi_v<float> / 180.0f;
+            const float cone_radius = std::tan(outer_angle) * cone_length;
+            constexpr uint32_t cone_segments = 16;
+            auto previous = cone_end +
+                            (right * std::cos(0.0f) + up * std::sin(0.0f)) *
+                                cone_radius;
+            for (uint32_t segment = 1; segment <= cone_segments; ++segment) {
+                const float angle = 2.0f * std::numbers::pi_v<float> *
+                                    static_cast<float>(segment) /
+                                    static_cast<float>(cone_segments);
+                const auto next = cone_end +
+                                  (right * std::cos(angle) +
+                                   up * std::sin(angle)) * cone_radius;
+                draw_rod(previous, next, 0.008f,
+                         ::Vec3{1.0f, 1.0f, 1.0f});
+                if (segment % 4 == 1) {
+                    draw_rod(light.position, next, 0.006f,
+                             ::Vec3{1.0f, 1.0f, 1.0f});
+                }
+                previous = next;
+            }
+        }
+    }
     vkCmdEndRenderPass(fd.command_buffer);
     vkEndCommandBuffer(fd.command_buffer);
 }

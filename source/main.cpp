@@ -79,10 +79,11 @@ int main() {
 		ImGui_ImplGlfw_NewFrame();
 
 		ImGui::NewFrame();
+		// LAB 2: дождаться завершения предыдущего кадра до обновления GPU-буферов.
+		graphics::internal::FrameData fd = graphics::internal::prepare();
 		application::update(time);
 		ImGui::Render();
 
-		graphics::internal::FrameData fd = graphics::internal::prepare();
 		application::render(fd);
 		graphics::internal::submitAndPresent();
 	}
