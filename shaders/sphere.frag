@@ -1,6 +1,6 @@
 #version 450
 
-layout(location = 0) in vec3 fragment_color;
+layout(location = 0) in vec2 fragment_texcoord;
 layout(location = 1) in vec3 fragment_normal;
 layout(location = 2) in vec3 fragment_position;
 layout(location = 0) out vec4 out_color;
@@ -26,7 +26,6 @@ layout(set = 0, binding = 0) uniform Scene {
     uvec4 light_counts;
 } scene;
 
-// LAB 2: runtime arrays читаются из растущих storage-буферов сцены.
 layout(std430, set = 0, binding = 1) readonly buffer PointLightBuffer {
     PointLight point_lights[];
 };
@@ -35,20 +34,15 @@ layout(std430, set = 0, binding = 2) readonly buffer SpotLightBuffer {
     SpotLight spot_lights[];
 };
 
-layout(set = 1, binding = 0) uniform Model {
+layout(set = 0, binding = 3) uniform Model {
     mat4 model;
-    vec4 albedo;
     vec4 specular_color_shininess;
-} material;
-
-// LAB 2: те же push constants отключают освещение для маркеров источников.
-layout(push_constant) uniform Draw {
-    mat4 model;
     vec4 emissive_color;
-    uint emissive;
-} draw_data;
+    vec4 draw_parameters;
+} model_data;
 
-// LAB 2!: рассеянный свет и зеркальный блик модели Blinn—Phong.
+layout(set = 0, binding = 4) uniform sampler2D albedo_texture;
+
 vec3 blinn_phong(vec3 normal, vec3 view_direction, vec3 light_direction,
                  vec3 light_color, vec3 albedo, vec3 specular_color,
                  float shininess, float attenuation) {
@@ -67,23 +61,20 @@ vec3 blinn_phong(vec3 normal, vec3 view_direction, vec3 light_direction,
 }
 
 void main() {
-    if (draw_data.emissive != 0u) {
-        out_color = vec4(draw_data.emissive_color.rgb, 1.0);
+    if (model_data.draw_parameters.x > 0.5) {
+        out_color = vec4(model_data.emissive_color.rgb, 1.0);
         return;
     }
 
     vec3 normal = normalize(fragment_normal);
     vec3 view_direction = normalize(scene.camera_position.xyz -
-                                     fragment_position);
-    vec3 albedo = fragment_color * material.albedo.rgb;
-    vec3 specular_color = material.specular_color_shininess.rgb;
-    float shininess = max(material.specular_color_shininess.w, 1.0);
+                                    fragment_position);
+    vec3 albedo = texture(albedo_texture, fragment_texcoord).rgb;
+    vec3 specular_color = model_data.specular_color_shininess.rgb;
+    float shininess = max(model_data.specular_color_shininess.w, 1.0);
     vec3 result = albedo * scene.ambient_color_strength.rgb *
                   scene.ambient_color_strength.w;
 
-    // LAB 2: направленный источник и все точечные/прожекторные источники
-    // используют Blinn—Phong; локальные источники затухают как 1 / distance^2.
-    // LAB 2!: все типы света суммируются; локальные затухают с расстоянием.
     vec3 directional_light = normalize(-scene.directional_direction.xyz);
     result += blinn_phong(normal, view_direction, directional_light,
                           scene.directional_color_intensity.rgb,
