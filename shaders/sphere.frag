@@ -44,9 +44,9 @@ layout(set = 0, binding = 3) uniform Model {
 } model_data;
 
 layout(set = 0, binding = 4) uniform sampler2D albedo_texture;
-layout(set = 0, binding = 5) uniform sampler2DShadow shadow_map;
+layout(set = 0, binding = 5) uniform sampler2DShadow shadow_map; //lab4
 
-float directional_visibility() {
+float directional_visibility() { //lab4
     vec3 light_position = fragment_light_position.xyz /
                          fragment_light_position.w;
     vec3 shadow_coordinates = vec3(light_position.xy * 0.5 + 0.5,

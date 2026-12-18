@@ -831,7 +831,7 @@ void destroyShadowResources() {
     shadow_image_format = VK_FORMAT_UNDEFINED;
     shadow_image_layout = VK_IMAGE_LAYOUT_UNDEFINED;
 }
-
+//lab4
 bool createShadowResources() {
     auto& context = graphics::internal::context;
     const VkFormat candidates[] = {
@@ -873,7 +873,7 @@ bool createShadowResources() {
         .samples = VK_SAMPLE_COUNT_1_BIT,
         .tiling = VK_IMAGE_TILING_OPTIMAL,
         .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-                 VK_IMAGE_USAGE_SAMPLED_BIT,
+                 VK_IMAGE_USAGE_SAMPLED_BIT, //lab4
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
@@ -917,8 +917,8 @@ bool createShadowResources() {
         .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
         .mipLodBias = 0.0f,
         .anisotropyEnable = VK_FALSE,
-        .compareEnable = VK_TRUE,
-        .compareOp = VK_COMPARE_OP_LESS,
+        .compareEnable = VK_TRUE, //lab4
+        .compareOp = VK_COMPARE_OP_LESS, //lab4
         .minLod = 0.0f,
         .maxLod = 0.0f,
         .borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE,
@@ -1112,7 +1112,7 @@ bool createGraphicsPipeline() {
 
     return true;
 }
-
+//lab4
 bool createShadowGraphicsPipeline() {
     const auto vertex_code = readFile("shaders/shadow.vert.spv");
     VkShaderModule vertex_shader = createShaderModule(vertex_code);
@@ -1619,7 +1619,7 @@ bool updateUniformBuffer() {
                               : Vec3{0.0f, 1.0f, 0.0f};
     current_scene.light_view_projection = multiply(
         orthographic(shadow_orthographic_extent, 0.1f, 50.0f),
-        lookAt(light_eye, {0.0f, 0.0f, 0.0f}, light_up));
+        lookAt(light_eye, {0.0f, 0.0f, 0.0f}, light_up)); //lab4
     current_scene.camera_position = gpuVec4(camera_position, 1.0f);
     current_scene.ambient_color_strength =
         gpuVec4(ambient_color, ambient_strength);
@@ -2054,7 +2054,7 @@ void render(const graphics::internal::FrameData& fd) {
         .layerCount = 1,
         .pDepthAttachment = &shadow_depth_attachment,
     };
-    vkCmdBeginRendering(fd.command_buffer, &shadow_rendering);
+    vkCmdBeginRendering(fd.command_buffer, &shadow_rendering); //lab4
     vkCmdBindPipeline(fd.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                       shadow_pipeline);
     const VkViewport shadow_viewport = {
